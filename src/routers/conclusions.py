@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import crud, schemas
 from src.dependencies import db, read_db
 from src.exceptions import ResourceNotFoundException, ValidationException
-from src.security import require_auth
+from src.security import JWTParams, require_auth
 from src.telemetry.events import EmbeddingCallPurpose
 from src.utils.pagination import (
     CursorPage,
@@ -38,6 +38,7 @@ async def create_conclusions(
         description="Batch of Conclusions to create",
     ),
     db: AsyncSession = db,
+    jwt_params: JWTParams = Depends(require_auth(workspace_name="workspace_id")),
 ) -> list[schemas.Conclusion]:
     """
     Create one or more Conclusions.
@@ -48,6 +49,7 @@ async def create_conclusions(
         db,
         observations=body.conclusions,
         workspace_name=workspace_id,
+        written_by=jwt_params.wr,
     )
 
     logger.debug(
