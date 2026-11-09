@@ -850,6 +850,18 @@ class Conclusion(BaseModel):
         description="Number of times this conclusion has been independently derived.",
     )
     created_at: datetime.datetime
+    written_by: str | None = Field(
+        default=None,
+        description=(
+            "Server-recorded writer identity (from the authenticated JWT's `wr` "
+            "claim at creation time), or null for conclusions written before this "
+            "attribution existed or with an unattributed key. Never client-supplied "
+            "— `internal_metadata` is not part of `ConclusionCreate`, so there is "
+            "no request-body path that can set or override it (F3, CWE-290, "
+            "2026-10-30 Honcho write-trust review)."
+        ),
+    )
+    internal_metadata: dict[str, Any] | None = Field(default=None, exclude=True)
 
     @field_validator("source_ids", mode="before")
     @classmethod
@@ -861,6 +873,19 @@ class Conclusion(BaseModel):
         nothing" instead of having to treat null and [] as the same thing.
         """
         return v if v is not None else []
+
+    @model_validator(mode="after")
+    def lift_written_by_from_internal_metadata(self) -> Self:
+        """Surface `written_by` from the hidden `internal_metadata` carrier.
+
+        `internal_metadata` isn't a client-facing field on any Conclusion
+        write schema, so it is safe to pull from_attributes here and then
+        exclude it from serialization -- `written_by` is the only part of it
+        this response model exposes.
+        """
+        if self.internal_metadata:
+            self.written_by = self.internal_metadata.get("written_by")
+        return self
 
     model_config = ConfigDict(  # pyright: ignore
         from_attributes=True,

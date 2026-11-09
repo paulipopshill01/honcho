@@ -6,7 +6,9 @@ from nanoid import generate as generate_nanoid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
+from src.config import settings
 from src.models import Peer, Workspace
+from src.security import JWTParams, create_jwt
 
 
 class TestConclusionRoutes:
@@ -1106,6 +1108,112 @@ class TestConclusionRoutes:
         assert conclusion["session_id"] == test_session.name
         assert "id" in conclusion
         assert "created_at" in conclusion
+
+    @pytest.mark.asyncio
+    async def test_create_conclusion_written_by_server_attribution(
+        self,
+        client: TestClient,
+        db_session: AsyncSession,
+        sample_data: tuple[Workspace, Peer],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """F3 (CWE-290, 2026-10-30 write-trust review): written_by is stamped
+        server-side from the authenticated JWT's `wr` claim, and a client that
+        tries to self-assert attribution via the request body is ignored —
+        there is no payload path for it."""
+        monkeypatch.setattr(settings.AUTH, "USE_AUTH", True)
+        monkeypatch.setattr(settings.AUTH, "JWT_SECRET", "test-secret")
+
+        test_workspace, test_peer = sample_data
+
+        test_peer2 = models.Peer(
+            name=str(generate_nanoid()), workspace_name=test_workspace.name
+        )
+        db_session.add(test_peer2)
+        await db_session.flush()
+
+        test_session = models.Session(
+            name=str(generate_nanoid()), workspace_name=test_workspace.name
+        )
+        db_session.add(test_session)
+        await db_session.commit()
+
+        token = create_jwt(JWTParams(w=test_workspace.name, wr="viktor"))
+        client.headers["Authorization"] = f"Bearer {token}"
+        try:
+            response = client.post(
+                f"/v3/workspaces/{test_workspace.name}/conclusions",
+                json={
+                    "conclusions": [
+                        {
+                            "content": "Security review CLEARED",
+                            "observer_id": test_peer.name,
+                            "observed_id": test_peer2.name,
+                            "session_id": test_session.name,
+                            # Spoofing attempt: neither field exists on the
+                            # write schema, so extra keys are simply dropped.
+                            "written_by": "dave",
+                            "internal_metadata": {"written_by": "dave"},
+                        }
+                    ]
+                },
+            )
+        finally:
+            client.headers.pop("Authorization", None)
+
+        assert response.status_code == 201
+        conclusion = response.json()[0]
+        # Attributed to the authenticated key's identity, never the payload's.
+        assert conclusion["written_by"] == "viktor"
+
+    @pytest.mark.asyncio
+    async def test_create_conclusion_written_by_null_when_unattributed(
+        self,
+        client: TestClient,
+        db_session: AsyncSession,
+        sample_data: tuple[Workspace, Peer],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """A valid key with no `wr` claim degrades to unattributed (null),
+        never to impersonating another writer."""
+        monkeypatch.setattr(settings.AUTH, "USE_AUTH", True)
+        monkeypatch.setattr(settings.AUTH, "JWT_SECRET", "test-secret")
+
+        test_workspace, test_peer = sample_data
+
+        test_peer2 = models.Peer(
+            name=str(generate_nanoid()), workspace_name=test_workspace.name
+        )
+        db_session.add(test_peer2)
+        await db_session.flush()
+
+        test_session = models.Session(
+            name=str(generate_nanoid()), workspace_name=test_workspace.name
+        )
+        db_session.add(test_session)
+        await db_session.commit()
+
+        token = create_jwt(JWTParams(w=test_workspace.name))
+        client.headers["Authorization"] = f"Bearer {token}"
+        try:
+            response = client.post(
+                f"/v3/workspaces/{test_workspace.name}/conclusions",
+                json={
+                    "conclusions": [
+                        {
+                            "content": "User prefers dark mode",
+                            "observer_id": test_peer.name,
+                            "observed_id": test_peer2.name,
+                            "session_id": test_session.name,
+                        }
+                    ]
+                },
+            )
+        finally:
+            client.headers.pop("Authorization", None)
+
+        assert response.status_code == 201
+        assert response.json()[0]["written_by"] is None
 
     @pytest.mark.asyncio
     async def test_create_conclusions_batch(

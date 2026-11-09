@@ -64,6 +64,15 @@ class JWTParams(BaseModel):
     `p`: (string) peer name
     `s`: (string) session name
     `sc`: (string) named scope; requires `w`, cannot be combined with `ad`/`p`/`s`
+    `wr`: (string) writer identity — an opaque label identifying the minting
+        principal (e.g. a fleet profile name). Purely informational/attribution,
+        never authorization-bearing: it grants no extra access and narrows none.
+        Stamped server-side onto conclusions created with this token (see
+        src/routers/conclusions.py) so attribution cannot be spoofed by request
+        payload (F3, CWE-290, 2026-10-30 Honcho write-trust review). Two tokens
+        that are otherwise identically scoped (e.g. both `{w: "hermes"}`) are
+        indistinguishable to the server UNLESS they also differ in `wr` — this
+        claim is what makes "distinct per-profile keys" actually distinct.
     """
 
     t: str = Field(default_factory=utc_now_iso)
@@ -81,6 +90,7 @@ class JWTParams(BaseModel):
     p: str | None = None
     s: str | None = None
     sc: str | None = None
+    wr: str | None = None
 
 
 def create_admin_jwt() -> str:
@@ -193,6 +203,11 @@ def verify_jwt(token: str) -> JWTParams:
                 validate_named_scope_key(params)
             except ValueError as exc:
                 raise AuthenticationException("Invalid JWT scope") from exc
+        if "wr" in decoded:
+            # Attribution only — never consulted by any authorization branch
+            # below, so a missing/empty claim degrades to "unattributed",
+            # never to broader access.
+            params.wr = decoded["wr"] or None
         # Token-shape invariant: a peer- or session-scoped token MUST also
         # carry its parent workspace, otherwise the route-level check cannot
         # rule out cross-workspace use.

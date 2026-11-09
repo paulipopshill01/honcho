@@ -101,6 +101,13 @@ def main():
         help="Bind the JWT to a named scope for recall and ingestion (requires --workspace)",
     )
     parser.add_argument(
+        "--writer",
+        metavar="ID",
+        help="Stamp the JWT with a writer-identity claim (`wr`) for server-side "
+        + "attribution (F3, 2026-10-30 write-trust review). Purely informational: "
+        + "grants no extra access. Use a stable label such as a fleet profile name.",
+    )
+    parser.add_argument(
         "--expires",
         "-e",
         metavar="DURATION",
@@ -145,6 +152,7 @@ def main():
         p=args.peer,
         s=args.session,
         sc=args.scope,
+        wr=args.writer,
         exp=expiry,
     )
 
@@ -169,6 +177,8 @@ def main():
             scope_parts.append(f"session={args.session}")
         if args.scope:
             scope_parts.append(f"scope={args.scope}")
+        if args.writer:
+            scope_parts.append(f"writer={args.writer}")
 
         print(f"Scope:   {', '.join(scope_parts)}")
         if expiry:

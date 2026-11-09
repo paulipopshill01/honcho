@@ -1298,6 +1298,7 @@ async def create_observations(
     db: AsyncSession,
     observations: Sequence[schemas.ConclusionCreate],
     workspace_name: str,
+    written_by: str | None = None,
 ) -> list[models.Document]:
     """
     Create multiple observations (documents) from user input.
@@ -1309,6 +1310,12 @@ async def create_observations(
         db: Database session
         observations: List of observation creation schemas
         workspace_name: Name of the workspace
+        written_by: Server-verified writer identity (the authenticated JWT's
+            `wr` claim, if any) to stamp onto each document's
+            `internal_metadata`. Never derived from the request body — F3
+            (CWE-290, 2026-10-30 write-trust review) requires attribution the
+            client cannot self-assert. `internal_metadata` is not part of
+            `ConclusionCreate`, so there is no payload path to override this.
 
     Returns:
         List of created Document objects
@@ -1395,7 +1402,7 @@ async def create_observations(
                 content=obs.content,
                 level="explicit",  # Manually created observations are always explicit
                 times_derived=1,
-                internal_metadata={},  # No message_ids since not derived from messages
+                internal_metadata={"written_by": written_by},
                 session_name=obs.session_id,
                 embedding=embedding,
             )
@@ -1407,7 +1414,7 @@ async def create_observations(
                 content=obs.content,
                 level="explicit",  # Manually created observations are always explicit
                 times_derived=1,
-                internal_metadata={},  # No message_ids since not derived from messages
+                internal_metadata={"written_by": written_by},
                 session_name=obs.session_id,
             )
         doc.sync_state = "pending"
