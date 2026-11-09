@@ -151,7 +151,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self._turn_count = 0
         # Author of the turn in flight, refreshed by on_turn_start.
         self._turn_author: dict[str, Any] = {}
-        # (config path, mtime_ns, size) -> identity_signature() values.
+        # (config path, content sha256) -> identity_signature() values.
         self._identity_signature_memo: dict[tuple, dict[str, Any]] = {}
         # Injection audit. Off unless the logging key enables it: the record holds the user's representation.
         self._injection_log_path: Optional[str] = None
@@ -799,15 +799,18 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
     def identity_signature(self) -> Dict[str, Any]:
         """Identity-mapping values from honcho.json that bust a cached gateway agent when they change.
 
-        Memoized on the file's mtime and size, so the per-message call is one stat. ``{}`` when the
-        config cannot be read."""
+        Memoized on a content hash of the file (not mtime/size): two rapid rewrites that land in the
+        same mtime_ns tick with identical byte-length previously could serve a stale signature past a
+        real content change (e.g. a `hermes honcho peers map` repoint followed immediately by another
+        provider call). Reading a small config file to hash it is still effectively free next to the
+        network/dialectic work this signature gates. ``{}`` when the config cannot be read."""
         try:
             path = resolve_config_path()
             try:
-                stat = path.stat()
-                memo_key = (str(path), stat.st_mtime_ns, stat.st_size)
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                memo_key = (str(path), digest)
             except OSError:
-                memo_key = (str(path), None, None)
+                memo_key = (str(path), None)
             cached = self._identity_signature_memo.get(memo_key)
             if cached is not None:
                 return dict(cached)
