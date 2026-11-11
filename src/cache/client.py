@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import logging
 import socket
@@ -9,6 +10,7 @@ from functools import wraps
 from typing import Any, ParamSpec, TypeVar, cast
 from urllib.parse import urlparse, urlunparse
 
+import redis.asyncio as redis_asyncio
 import sentry_sdk
 from cashews import Cache, cache
 from cashews.backends.redis.client import SafeRedisCluster
@@ -620,12 +622,117 @@ async def close_cache() -> None:
     await fleet_cache.close()
 
 
+# region ai
+# F-3 (CWE-754) fix: a monitoring probe that cannot be fooled by init_cache()'s
+# own fail-open behavior.
+#
+# init_cache() deliberately downgrades `cache` to a process-local "mem://"
+# backend on any connect/auth failure, so the app keeps serving requests
+# without Redis. That is the right call for request-serving, but it is also
+# why `cache.ping()` is useless as a *monitoring* signal once the downgrade
+# has happened: it starts answering True against the in-memory backend and
+# never touches Redis again, so a credential that went bad after startup (the
+# 2026-11-07 incident: redis requirepass rotated, api/deriver CACHE_URL not
+# updated) stays invisible behind a green ping forever.
+#
+# This function opens its own short-lived redis-py connection straight from
+# CACHE.URL instead of going through `cache`/cashews at all, so it reports the
+# true, current state of the credential against the real server every time
+# it's called -- regardless of what `cache` has silently fallen back to, and
+# regardless of `?suppress=true` on CACHE_URL (that flag only tunes cashews'
+# client-error handling for request-serving; it has no effect here).
+# endregion
+def _parse_redis_probe_target(url: str) -> dict[str, Any]:
+    """Pull host/port/credentials/db out of a CACHE_URL for a raw probe client.
+
+    Built from urlparse rather than ``Redis.from_url`` because CACHE_URL can
+    carry cashews-only query parameters (``suppress``, ``secret``) that
+    redis-py's URL parser rejects as unknown connection kwargs.
+    """
+    parsed = urlparse(url)
+    db = 0
+    if parsed.path and parsed.path != "/":
+        with contextlib.suppress(ValueError):
+            db = int(parsed.path.lstrip("/"))
+    return {
+        "host": parsed.hostname or "localhost",
+        "port": parsed.port or 6379,
+        "username": parsed.username or None,
+        "password": parsed.password or None,
+        "db": db,
+    }
+
+
+async def check_cache_auth(*, instance_type: str, timeout: float | None = None) -> bool:
+    """Authenticated Redis PING, independent of the app's cache fallback state.
+
+    Returns True when caching is disabled (nothing to check) or the probe
+    PINGs successfully. Returns False on any auth or connection failure,
+    after escalating it: a log at ERROR level (never suppressed) and a
+    ``cache_auth_failures`` Prometheus counter increment, so a credential
+    going bad after startup shows up as a counted, alertable event rather
+    than a swallowed exception.
+
+    Safe to call on every health/readiness check and on a periodic liveness
+    timer: it opens one short-lived connection and always closes it.
+    """
+    if not is_cache_enabled():
+        return True
+
+    # ai: lazy import avoids a load-time cycle (metrics is imported widely)
+    from src.telemetry.prometheus.metrics import prometheus_metrics
+
+    probe_timeout = (
+        timeout if timeout is not None else settings.CACHE.CONNECT_TIMEOUT_SECONDS
+    )
+    probe: redis_asyncio.Redis | None = None
+    try:
+        probe = redis_asyncio.Redis(
+            socket_connect_timeout=probe_timeout,
+            socket_timeout=probe_timeout,
+            **_parse_redis_probe_target(settings.CACHE.URL),
+        )
+        async with asyncio.timeout(probe_timeout + 1):
+            await probe.ping()
+    except redis_exc.AuthenticationError as e:
+        logger.error(
+            "Cache auth check failed for %s against %s: %s",
+            instance_type,
+            _redact_cache_url(settings.CACHE.URL),
+            e,
+        )
+        if settings.SENTRY.ENABLED:
+            sentry_sdk.capture_exception(e)
+        prometheus_metrics.record_cache_auth_failure(instance_type=instance_type)
+        prometheus_metrics.set_cache_connected(instance_type=instance_type, connected=False)
+        return False
+    except Exception as e:
+        logger.error(
+            "Cache auth check could not reach Redis for %s at %s: %s",
+            instance_type,
+            _redact_cache_url(settings.CACHE.URL),
+            e,
+        )
+        if settings.SENTRY.ENABLED:
+            sentry_sdk.capture_exception(e)
+        prometheus_metrics.set_cache_connected(instance_type=instance_type, connected=False)
+        return False
+    else:
+        prometheus_metrics.set_cache_connected(instance_type=instance_type, connected=True)
+        return True
+    finally:
+        if probe is not None:
+            with contextlib.suppress(Exception):
+                await probe.aclose()
+
+
 __all__ = [
     "init_cache",
     "close_cache",
     "cache",
     "cache_key_namespace",
     "cache_prefix_namespace",
+    "check_cache_auth",
     "fleet_cache",
     "fleet_key",
     "fallback_on_cache_error",

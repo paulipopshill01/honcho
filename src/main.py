@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 
 import psycopg
 import sentry_sdk
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,7 +21,7 @@ from sqlalchemy.exc import DataError
 
 from src._version import HONCHO_VERSION
 from src.backlog import DeriverMetricsPoller
-from src.cache.client import close_cache, init_cache
+from src.cache.client import check_cache_auth, close_cache, init_cache, is_cache_enabled
 from src.config import settings
 from src.db import (
     engine,
@@ -255,8 +255,36 @@ app.add_route("/metrics", metrics_endpoint, methods=["GET"])
 
 @app.get("/health")
 async def health_check():
-    """Health check endpoint for monitoring and container orchestration."""
+    """Health check endpoint for monitoring and container orchestration.
+
+    Bare liveness only: confirms the process is up and FastAPI is routing.
+    Deliberately does not touch the DB or Redis, so a slow/degraded
+    dependency never masquerades as a crashed process. For cache-auth
+    monitoring see ``/health/ready`` below (F-3, CWE-754).
+    """
     return {"status": "ok"}
+
+
+@app.get("/health/ready", include_in_schema=False)
+async def readiness_check():
+    """Readiness probe: fails when cache authentication is broken.
+
+    F-3 (CWE-754) fix. ``/health`` above never exercised Redis, so during the
+    2026-11-07 incident (api/deriver CACHE_URL left on a retired requirepass
+    after rotation) ``docker ps`` showed both containers healthy and cache
+    auth was 100% failing with nothing surfacing it. This probe runs
+    ``check_cache_auth()`` -- an authenticated PING against the real Redis
+    server, independent of the app's cache fallback state and unaffected by
+    CACHE_URL's ``?suppress=true`` -- and returns 503 when it fails.
+
+    Wired into the api service's docker-compose healthcheck in place of
+    ``/health``, so a bad cache credential now flips the container unhealthy
+    within the healthcheck's retry window instead of staying invisible.
+    """
+    cache_ok = await check_cache_auth(instance_type="api")
+    if not cache_ok:
+        raise HTTPException(status_code=503, detail="cache authentication failed")
+    return {"status": "ok", "cache": "ok" if is_cache_enabled() else "disabled"}
 
 
 # Global exception handlers

@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import math
+import os
 import random
 import signal
 import time
@@ -8,6 +9,7 @@ from asyncio import Task
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from logging import getLogger
+from pathlib import Path
 from typing import Any, NamedTuple, cast
 
 import sentry_sdk
@@ -22,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
 from src import models
-from src.cache.client import close_cache, init_cache
+from src.cache.client import check_cache_auth, close_cache, init_cache
 from src.config import settings
 from src.crud.deriver import (
     claim_heartbeat_interval_seconds,
@@ -146,11 +148,23 @@ def _resolve_batch_configuration(
 
 
 class QueueManager:
+    # F-3 (CWE-754) fix: a liveness sentinel the docker-compose deriver
+    # healthcheck polls. The deriver has no HTTP server of its own (only the
+    # Prometheus /metrics port), so a file mtime is the cheapest
+    # container-visible signal: touched on every successful authenticated
+    # Redis probe, left stale (and therefore failing the `find -mmin` test in
+    # the compose healthcheck) the moment auth starts failing.
+    CACHE_AUTH_LIVENESS_FILE = Path(
+        os.environ.get("DERIVER_CACHE_AUTH_LIVENESS_FILE", "/tmp/deriver_cache_auth_ok")
+    )
+    CACHE_AUTH_CHECK_INTERVAL_SECONDS = 15
+
     def __init__(self):
         self.shutdown_event: asyncio.Event = asyncio.Event()
         self.active_tasks: set[asyncio.Task[None]] = set()
         self.worker_ownership: dict[str, WorkerOwnership] = {}
         self.queue_empty_flag: asyncio.Event = asyncio.Event()
+        self._cache_auth_monitor_task: Task[None] | None = None
 
         # Current adaptive polling interval; grows while idle/erroring and
         # resets to the base interval as soon as work is claimed.
@@ -334,6 +348,29 @@ class QueueManager:
         """Get the total number of work units owned by all workers"""
         return len(self.worker_ownership)
 
+    async def _cache_auth_monitor(self) -> None:
+        """Periodically probe cache auth and keep the liveness file fresh.
+
+        Touches CACHE_AUTH_LIVENESS_FILE on every successful authenticated
+        probe; does nothing (leaving it to go stale) on failure.
+        check_cache_auth() itself handles the escalated logging and
+        cache_auth_failures metric, so this loop only owns the liveness file.
+        A no-op entirely when CACHE.ENABLED is false (check_cache_auth
+        returns True immediately and the file stays fresh, matching a
+        deployment that never uses cache at all).
+        """
+        while not self.shutdown_event.is_set():
+            try:
+                if await check_cache_auth(instance_type="deriver"):
+                    self.CACHE_AUTH_LIVENESS_FILE.touch()
+            except Exception:
+                logger.warning("Cache auth liveness probe errored", exc_info=True)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    self.shutdown_event.wait(),
+                    timeout=self.CACHE_AUTH_CHECK_INTERVAL_SECONDS,
+                )
+
     async def initialize(self) -> None:
         """Setup signal handlers, initialize client, and start the main polling loop"""
         logger.debug(f"Initializing QueueManager with {self.workers} workers")
@@ -353,6 +390,17 @@ class QueueManager:
             except Exception:
                 logger.exception("Failed to start reconciler scheduler")
 
+        # Seed the liveness file so the healthcheck's start_period window
+        # (before the first probe in _cache_auth_monitor completes) sees a
+        # fresh file rather than a missing one.
+        with contextlib.suppress(OSError):
+            self.CACHE_AUTH_LIVENESS_FILE.touch()
+
+        # F-3 (CWE-754) fix: start the cache-auth liveness monitor alongside
+        # the polling loop so a credential that goes bad mid-run (not just at
+        # startup) still surfaces via the liveness file / docker healthcheck.
+        self._cache_auth_monitor_task = asyncio.create_task(self._cache_auth_monitor())
+
         # Run the polling loop directly in this task
         logger.debug("Starting polling loop directly")
         try:
@@ -366,6 +414,12 @@ class QueueManager:
         """Handle graceful shutdown"""
         logger.info(f"Received exit signal {sig.name}...")
         self.shutdown_event.set()
+
+        # Stop the cache-auth liveness monitor
+        if self._cache_auth_monitor_task is not None:
+            self._cache_auth_monitor_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._cache_auth_monitor_task
 
         # Cancel all pending dreams
         await self.dream_scheduler.shutdown()
