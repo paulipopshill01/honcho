@@ -9,6 +9,10 @@ redis-data
 /docker-compose.yml
 /compose.yml
 
+# Root:root/uid-scoped runtime secrets (requirepass, healthcheck/app passfiles).
+# Never commit -- generated locally via no-echo rotation, 0600/0400 perms.
+/secrets/
+
 
 
 # Byte-compiled / optimized / DLL files

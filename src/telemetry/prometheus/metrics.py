@@ -233,6 +233,30 @@ telemetry_buffer_size_gauge = NamespacedGauge(
     ["namespace"],
 )
 
+# region ai
+# F-3 (CWE-754) fix: a counted, alertable signal for cache authentication
+# failures that previously could hide entirely behind CACHE_URL's
+# `?suppress=true` and the app's fail-open fallback to an in-memory cache.
+# `cache_auth_failures_counter` increments only on an actual
+# AuthenticationError from src.cache.client.check_cache_auth's independent
+# probe; `cache_connected_gauge` reflects that probe's most recent outcome
+# (1 = last probe authenticated, 0 = last probe failed for any reason) so a
+# dashboard can show "currently down" alongside "how many failures so far".
+# Both are instance-scoped (bucket 1 in initialize_bounded_metrics): one
+# series per api/deriver process, never summed across replicas.
+# endregion
+cache_auth_failures_counter = NamespacedCounter(
+    "cache_auth_failures",
+    "Total authenticated Redis PING probes that failed with AuthenticationError",
+    ["namespace", "instance_type"],
+)
+
+cache_connected_gauge = NamespacedGauge(
+    "cache_connected",
+    "Whether this process's last authenticated Redis PING probe succeeded (1) or failed (0)",
+    ["namespace", "instance_type"],
+)
+
 # Embedding backlog: MessageEmbedding rows still awaiting a vector
 # (sync_state='pending').
 # region ai
@@ -734,6 +758,17 @@ class PrometheusMetrics:
                 self._touch(telemetry_events_untenanted_counter, type=event_type_value)
         self.set_telemetry_buffer_size(size=0)
 
+        # ai: instance-scoped (bucket 1) — only when CACHE.ENABLED, so a
+        # flag-off deployment doesn't fabricate a permanently-0 series for a
+        # probe that check_cache_auth short-circuits to a no-op skip. The
+        # gauge is deliberately left untouched here (not set to any value):
+        # the first real check_cache_auth() call, moments later at lifespan
+        # startup, sets it from the actual probe outcome -- fabricating a
+        # pre-probe guess here would be exactly the kind of lie the module
+        # docstring above warns against.
+        if settings.CACHE.ENABLED:
+            self._touch(cache_auth_failures_counter, instance_type=instance_type)
+
         if instance_type == "api":
             # dialectic tokens: token_type x component(total) x reasoning_level
             for token_type in TokenTypes:
@@ -888,6 +923,20 @@ class PrometheusMetrics:
             deriver_metrics_last_success_timestamp_gauge.labels().set(timestamp)
         except Exception as e:
             self._handle_metric_error("set_deriver_metrics_last_success", e)
+
+    def record_cache_auth_failure(self, *, instance_type: str) -> None:
+        try:
+            cache_auth_failures_counter.labels(instance_type=instance_type).inc()
+        except Exception as e:
+            self._handle_metric_error("record_cache_auth_failure", e)
+
+    def set_cache_connected(self, *, instance_type: str, connected: bool) -> None:
+        try:
+            cache_connected_gauge.labels(instance_type=instance_type).set(
+                1 if connected else 0
+            )
+        except Exception as e:
+            self._handle_metric_error("set_cache_connected", e)
 
 
 prometheus_metrics = PrometheusMetrics()
