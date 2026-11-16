@@ -1333,8 +1333,34 @@ class WebhookEndpointBase(BaseModel):
     pass
 
 
+# Event types an endpoint can subscribe to: every WebhookEventType except
+# test.event, which the test route sends to every endpoint so it can check any of
+# them. tests/webhooks/test_webhook_delivery.py::
+# test_subscribable_event_types_are_every_type_but_test keeps the two in step.
+WebhookSubscribableEventType = Literal["queue.empty"]
+
+
 class WebhookEndpointCreate(WebhookEndpointBase):
     url: str
+    event_types: list[WebhookSubscribableEventType] | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Event types this endpoint receives. Omit or send null to receive "
+            "every event type. Registering a URL that already exists with this "
+            "field set replaces its event types; null resets it to every type, "
+            "and omitting the field leaves it unchanged. `test.event` reaches "
+            "every endpoint."
+        ),
+    )
+
+    @field_validator("event_types")
+    @classmethod
+    def dedupe_event_types(
+        cls, v: list[WebhookSubscribableEventType] | None
+    ) -> list[WebhookSubscribableEventType] | None:
+        """Drop repeated event types, keeping the first occurrence's order."""
+        return None if v is None else list(dict.fromkeys(v))
 
     @field_validator("url")
     @classmethod
@@ -1371,6 +1397,10 @@ class WebhookEndpoint(WebhookEndpointBase):
     id: str
     workspace_name: str | None = Field(serialization_alias="workspace_id")
     url: str
+    event_types: list[str] | None = Field(
+        default=None,
+        description="Event types this endpoint receives; null receives every type.",
+    )
     created_at: datetime.datetime
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)  # pyright: ignore
@@ -1431,8 +1461,10 @@ class DreamRun(BaseModel):
     pruned_at: datetime.datetime | None = Field(
         default=None,
         description=(
-            "When retention first deleted some of this run's changes. Past the"
-            " retention window a run keeps only the created conclusions that still"
+            "When retention first deleted some of this run's changes. Null unless"
+            " a retention window (`DREAM_HISTORY_RETENTION_DAYS`, unset by"
+            " default) pruned the run, which can predate the current setting."
+            " Past the window a run keeps only the created conclusions that still"
             " exist; `removed` and `peer_card` are gone. The counts stay as the"
             " dream recorded them."
         ),
@@ -1454,7 +1486,7 @@ class DreamConclusionRef(BaseModel):
             "`current`: still in the representation. `removed`: a later dream"
             " removed it; `removed_in_run` names that dream. `unavailable`: it was"
             " deleted (through the API, with its session, or by the deriver), or"
-            " the dream that removed it is past the retention window."
+            " the dream that removed it is past the server's retention window."
         )
     )
     removed_in_run: str | None = None
