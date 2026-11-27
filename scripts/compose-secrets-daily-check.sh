@@ -21,22 +21,33 @@ BUZZ_CHANNEL="9d57f228-33f0-40cf-9e26-01454eadd951"
 BUZZ_ENV="/root/buzz/agent-keys.env"
 
 OUTPUT="$(mktemp)"
+ERRFILE="$(mktemp)"
 BUZZ_LOG="$(mktemp)"
-trap 'rm -f "$OUTPUT" "$BUZZ_LOG"' EXIT
+trap 'rm -f "$OUTPUT" "$ERRFILE" "$BUZZ_LOG"' EXIT
 
+# W-1 (CWE-532): capture the checker's two streams SEPARATELY. $OUTPUT is the
+# checker's structured stdout (its violation block / OK line only); $ERRFILE
+# is its raw diagnostic stderr (fail_unverifiable text, which can embed
+# `docker compose config` stderr quoting the gitignored, secret-bearing live
+# compose file at arbitrary shapes). This is a structural separation, not a
+# shape filter: compose stderr can never reach $OUTPUT regardless of what it
+# looks like, so VIOLATION_FACTS below (built from $OUTPUT only) cannot be
+# reached by it either.
 set +e
-"$CHECKER" "$COMPOSE_FILE" >"$OUTPUT" 2>&1
+"$CHECKER" "$COMPOSE_FILE" >"$OUTPUT" 2>"$ERRFILE"
 STATUS=$?
 set -e
 
 if [ "$STATUS" -eq 0 ]; then
     cat "$OUTPUT"
+    cat "$ERRFILE" >&2
     exit 0
 fi
 
 echo "COMPOSE-SECRETS CHECK FAILED on $(hostname) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "File: ${COMPOSE_FILE}"
 cat "$OUTPUT"
+cat "$ERRFILE"
 
 # Best-effort Buzz alert. Never let a Buzz failure mask the real alert: the
 # checker's own non-zero exit (propagated below) is the authoritative
@@ -44,13 +55,17 @@ cat "$OUTPUT"
 if command -v buzz >/dev/null 2>&1 && [ -f "$BUZZ_ENV" ]; then
     FORGE_PRIV="$(grep -m1 '^forge_priv=' "$BUZZ_ENV" | cut -d= -f2-)"
     if [ -n "$FORGE_PRIV" ]; then
-        # V-2 (CWE-532): Buzz content must carry structured facts only — the
-        # checker's violation names/paths (emitted via add_violation as
-        # "  - ..." lines), never STDERR_MSG or any other raw $OUTPUT text.
-        # $OUTPUT can embed `docker compose config` stderr, which can quote
-        # lines straight out of the gitignored, secret-bearing live compose
-        # file. Full $OUTPUT stays on the host log (this script's own
-        # stdout, captured above) only — it never goes to Buzz.
+        # V-2/W-1 (CWE-532): Buzz content must carry structured facts only.
+        # $OUTPUT is the checker's STDOUT ONLY — a structurally separate
+        # stream from $ERRFILE (the checker's stderr, where fail_unverifiable
+        # and `docker compose config`'s STDERR_MSG live). Raw compose stderr
+        # is written exclusively to $ERRFILE by the checker and can never
+        # land in $OUTPUT, so no shape of it (collided "  - " prefix,
+        # multi-line scalar continuation, or any other text) can pass this
+        # filter — the facts are provenance-scoped to the structured stream,
+        # not shape-filtered out of merged output. Both $OUTPUT and $ERRFILE
+        # are cat'd to the host log above in full; only this filtered
+        # $OUTPUT-derived summary ever goes to Buzz.
         VIOLATION_FACTS="$(grep -E '^  - ' "$OUTPUT" | tr '\n' ';' | cut -c1-500)"
         if [ -z "$VIOLATION_FACTS" ]; then
             VIOLATION_FACTS="(fail-safe/cannot-verify exit, no violation list — see host log)"

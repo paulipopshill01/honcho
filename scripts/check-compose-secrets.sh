@@ -125,13 +125,29 @@ DERIVER_ENTRYPOINT="$(jq -r '.services.deriver.entrypoint // [] | join(" ")' "$C
 case "$DERIVER_ENTRYPOINT" in
     *docker/deriver-entrypoint.sh*) : ;;
     *)
-        add_violation "service 'deriver': entrypoint is '${DERIVER_ENTRYPOINT}', expected it to invoke docker/deriver-entrypoint.sh (raw 'python -m src.deriver' bypasses secret assembly)"
+        # W-2 (CWE-532): the add_violation message must be value-free — it
+        # flows to the structured facts stream that the daily cron wiring
+        # relays to Buzz. A secret embedded in the live entrypoint (e.g. a
+        # --jwt/--secret arg) must never be echoed into that message. Invariant
+        # name + expectation only; the observed value goes to the raw
+        # diagnostic stream (stderr) only, for host-log debugging.
+        echo "DEBUG: service 'deriver' entrypoint resolved to: ${DERIVER_ENTRYPOINT}" >&2
+        add_violation "service 'deriver': entrypoint does not invoke docker/deriver-entrypoint.sh (raw 'python -m src.deriver' or other direct invocation bypasses secret assembly; see host log/stderr for the observed value)"
         ;;
 esac
 
+# W-1 (CWE-532): this structured violation block is the ONLY stream the
+# caller (compose-secrets-daily-check.sh) may treat as a source of facts for
+# any outbound alert (e.g. Buzz). It MUST go to stdout, never stderr, so it
+# stays structurally separate from fail_unverifiable's raw diagnostic text
+# and from `docker compose config`'s stderr (STDERR_MSG), both of which can
+# echo secret-bearing fragments to stderr at various shapes (interpolation
+# errors, multi-line scalar continuations). Keeping the facts on a dedicated
+# stream — not a grep shape filter over merged output — is what makes the
+# separation structural rather than heuristic.
 if [ "$VIOLATIONS" -gt 0 ]; then
-    echo "FAIL: ${VIOLATIONS} violation(s) found in ${FILE}:" >&2
-    printf '%s' "$VIOLATION_MSGS" >&2
+    echo "FAIL: ${VIOLATIONS} violation(s) found in ${FILE}:"
+    printf '%s' "$VIOLATION_MSGS"
     exit 1
 fi
 
