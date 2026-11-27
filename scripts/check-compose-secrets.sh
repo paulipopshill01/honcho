@@ -67,17 +67,16 @@ command -v docker >/dev/null 2>&1 || fail_unverifiable "'docker' not found on PA
 command -v jq >/dev/null 2>&1 || fail_unverifiable "'jq' not found on PATH"
 
 CONFIG_JSON="$(mktemp)"
-trap 'rm -f "$CONFIG_JSON"' EXIT
+STDERR_FILE="$(mktemp)"
+trap 'rm -f "$CONFIG_JSON" "$STDERR_FILE"' EXIT
 
 # Resolve the compose file exactly as `docker compose up` would (anchors,
 # env-file interpolation, defaults) so we check what will actually run, not
 # the raw YAML on disk.
-if ! docker compose -f "$FILE" config --format json >"$CONFIG_JSON" 2>/tmp/check-compose-secrets.stderr; then
-    STDERR_MSG="$(cat /tmp/check-compose-secrets.stderr 2>/dev/null || true)"
-    rm -f /tmp/check-compose-secrets.stderr
+if ! docker compose -f "$FILE" config --format json >"$CONFIG_JSON" 2>"$STDERR_FILE"; then
+    STDERR_MSG="$(cat "$STDERR_FILE" 2>/dev/null || true)"
     fail_unverifiable "'docker compose config' failed to resolve the file: ${STDERR_MSG}"
 fi
-rm -f /tmp/check-compose-secrets.stderr
 
 if ! jq -e . "$CONFIG_JSON" >/dev/null 2>&1; then
     fail_unverifiable "'docker compose config' produced unparseable JSON"

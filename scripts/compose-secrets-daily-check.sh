@@ -21,7 +21,8 @@ BUZZ_CHANNEL="9d57f228-33f0-40cf-9e26-01454eadd951"
 BUZZ_ENV="/root/buzz/agent-keys.env"
 
 OUTPUT="$(mktemp)"
-trap 'rm -f "$OUTPUT"' EXIT
+BUZZ_LOG="$(mktemp)"
+trap 'rm -f "$OUTPUT" "$BUZZ_LOG"' EXIT
 
 set +e
 "$CHECKER" "$COMPOSE_FILE" >"$OUTPUT" 2>&1
@@ -44,11 +45,19 @@ if command -v buzz >/dev/null 2>&1 && [ -f "$BUZZ_ENV" ]; then
     FORGE_PRIV="$(grep -m1 '^forge_priv=' "$BUZZ_ENV" | cut -d= -f2-)"
     if [ -n "$FORGE_PRIV" ]; then
         SUMMARY="$(head -c 800 "$OUTPUT" | tr '\n' ' ')"
+        BUZZ_SEND_STATUS=0
         BUZZ_RELAY_URL="http://100.124.232.113:84" \
         BUZZ_PRIVATE_KEY="$FORGE_PRIV" buzz messages send \
             --channel "$BUZZ_CHANNEL" \
             --content "@Dave compose-secrets daily check FAILED on $(hostname) for ${COMPOSE_FILE} — ${SUMMARY}" \
-            >/tmp/compose-secrets-buzz-alert.log 2>&1 || true
+            >"$BUZZ_LOG" 2>&1 || BUZZ_SEND_STATUS=$?
+        if [ "$BUZZ_SEND_STATUS" -ne 0 ]; then
+            # F-2 (CWE-703): log the alert-post failure to stdout so it lands
+            # in the cron job record even when the engine-side failure_deliver
+            # backstop (below) is the only thing that actually reaches a human.
+            echo "WARN: Buzz #builds alert post failed (exit ${BUZZ_SEND_STATUS}); engine-side failure_deliver backstop is relied on for this run:"
+            cat "$BUZZ_LOG"
+        fi
     fi
 fi
 
