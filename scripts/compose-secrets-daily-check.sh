@@ -44,7 +44,18 @@ cat "$OUTPUT"
 if command -v buzz >/dev/null 2>&1 && [ -f "$BUZZ_ENV" ]; then
     FORGE_PRIV="$(grep -m1 '^forge_priv=' "$BUZZ_ENV" | cut -d= -f2-)"
     if [ -n "$FORGE_PRIV" ]; then
-        SUMMARY="$(head -c 800 "$OUTPUT" | tr '\n' ' ')"
+        # V-2 (CWE-532): Buzz content must carry structured facts only — the
+        # checker's violation names/paths (emitted via add_violation as
+        # "  - ..." lines), never STDERR_MSG or any other raw $OUTPUT text.
+        # $OUTPUT can embed `docker compose config` stderr, which can quote
+        # lines straight out of the gitignored, secret-bearing live compose
+        # file. Full $OUTPUT stays on the host log (this script's own
+        # stdout, captured above) only — it never goes to Buzz.
+        VIOLATION_FACTS="$(grep -E '^  - ' "$OUTPUT" | tr '\n' ';' | cut -c1-500)"
+        if [ -z "$VIOLATION_FACTS" ]; then
+            VIOLATION_FACTS="(fail-safe/cannot-verify exit, no violation list — see host log)"
+        fi
+        SUMMARY="exit=${STATUS} ${VIOLATION_FACTS}"
         BUZZ_SEND_STATUS=0
         BUZZ_RELAY_URL="http://100.124.232.113:84" \
         BUZZ_PRIVATE_KEY="$FORGE_PRIV" buzz messages send \
