@@ -1,0 +1,33 @@
+# good-compose.yml — synthetic fixture, hand-built to the HARDENED shape.
+# NOT a real deployment file. Contains zero real credentials: every value
+# below is an obviously-fake placeholder (FIXTURE_NOT_A_REAL_SECRET-style),
+# used only to prove scripts/check-compose-secrets.sh's logic in CI, since
+# CI can never see the real docker-compose.yml (gitignored, never in git
+# history). See /root/.hermes/plans/2026-11-27-compose-secrets-host-guard.md.
+services:
+  api:
+    image: fixture/does-not-exist:latest
+    entrypoint: ["sh", "docker/entrypoint.sh"]
+    volumes:
+      - ./fixture-secrets/honcho_app.pgpass:/run/secrets/honcho_app.pgpass:ro
+      - ./fixture-secrets/redis_app_pw:/run/secrets/redis_app_pw:ro
+      - ./fixture-secrets/auth_jwt_secret:/run/secrets/auth_jwt_secret:ro
+      - ./fixture-secrets/llm_openai_api_key:/run/secrets/llm_openai_api_key:ro
+    environment:
+      # No AUTH_JWT_SECRET / LLM_OPENAI_API_KEY / CACHE_URL here on purpose:
+      # the hardened pattern assembles them at container start from the
+      # /run/secrets/* mounts above, never in Config.Env.
+      - DB_CONNECTION_URI=postgresql+psycopg://fixture_user@database:5432/postgres?passfile=/run/secrets/honcho_app.pgpass
+      - CACHE_ENABLED=true
+
+  deriver:
+    image: fixture/does-not-exist:latest
+    entrypoint: ["sh", "docker/deriver-entrypoint.sh"]
+    volumes:
+      - ./fixture-secrets/honcho_app.pgpass:/run/secrets/honcho_app.pgpass:ro
+      - ./fixture-secrets/redis_app_pw:/run/secrets/redis_app_pw:ro
+      - ./fixture-secrets/auth_jwt_secret:/run/secrets/auth_jwt_secret:ro
+      - ./fixture-secrets/llm_openai_api_key:/run/secrets/llm_openai_api_key:ro
+    environment:
+      - DB_CONNECTION_URI=postgresql+psycopg://fixture_user@database:5432/postgres?passfile=/run/secrets/honcho_app.pgpass
+      - CACHE_ENABLED=true

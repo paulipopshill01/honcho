@@ -1,0 +1,38 @@
+# bad-compose.yml — synthetic fixture, hand-built to the UNHARDENED shape
+# (mirrors docker-compose.yml.example's pattern, trimmed down). NOT a real
+# deployment file. Contains zero real credentials: every value below is an
+# obviously-fake placeholder (FIXTURE_NOT_A_REAL_SECRET-style), used only to
+# prove scripts/check-compose-secrets.sh's logic in CI, since CI can never
+# see the real docker-compose.yml (gitignored, never in git history). See
+# /root/.hermes/plans/2026-11-27-compose-secrets-host-guard.md.
+services:
+  api:
+    image: fixture/does-not-exist:latest
+    entrypoint: ["sh", "docker/entrypoint.sh"]
+    volumes:
+      - fixture-lancedb-data:/app/lancedb_data
+    environment:
+      # Violation 1: secret-shaped values sitting in plaintext Config.Env.
+      - AUTH_JWT_SECRET=FIXTURE_NOT_A_REAL_SECRET
+      - LLM_OPENAI_API_KEY=FIXTURE_NOT_A_REAL_SECRET
+      - CACHE_URL=redis://redis:6379/0?FIXTURE_NOT_A_REAL_SECRET=true
+      - DB_CONNECTION_URI=postgresql+psycopg://fixture_user:FIXTURE_NOT_A_REAL_SECRET@database:5432/postgres
+      - CACHE_ENABLED=true
+      # Violation 2: none of the four /run/secrets/* bind mounts are present.
+
+  deriver:
+    image: fixture/does-not-exist:latest
+    # Violation 3: raw python invocation bypasses docker/deriver-entrypoint.sh
+    # secret-assembly step entirely.
+    entrypoint: ["/app/.venv/bin/python", "-m", "src.deriver"]
+    volumes:
+      - fixture-lancedb-data:/app/lancedb_data
+    environment:
+      - AUTH_JWT_SECRET=FIXTURE_NOT_A_REAL_SECRET
+      - LLM_OPENAI_API_KEY=FIXTURE_NOT_A_REAL_SECRET
+      - CACHE_URL=redis://redis:6379/0?FIXTURE_NOT_A_REAL_SECRET=true
+      - DB_CONNECTION_URI=postgresql+psycopg://fixture_user:FIXTURE_NOT_A_REAL_SECRET@database:5432/postgres
+      - CACHE_ENABLED=true
+
+volumes:
+  fixture-lancedb-data: {}

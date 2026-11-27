@@ -365,6 +365,7 @@ git clone https://github.com/plastic-labs/honcho.git
 cd honcho
 cp docker-compose.yml.example docker-compose.yml
 cp .env.template .env       # set LLM_OPENAI_API_KEY (see "LLM provider" below for OpenRouter etc.)
+# Before `docker compose up`, run `./scripts/check-compose-secrets.sh docker-compose.yml` and fix any reported violation first.
 docker compose up
 ```
 
