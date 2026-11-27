@@ -74,6 +74,15 @@ COPY --chown=app:app pyproject.toml /app/pyproject.toml
 # Copy config files - this will copy config.toml if it exists, and config.toml.example
 COPY --chown=app:app config.toml* /app/
 
+# F-1 belt-and-braces (CWE-345/CWE-669, Viktor attestation t_49f3decf): even
+# with the .dockerignore fix, defend in depth against any __pycache__/*.pyc
+# that slips into the COPY'd application dirs from an unclean build context.
+# Scoped to the COPY'd app trees only — must never touch /app/.venv, whose
+# pycs are the intentional UV_COMPILE_BYTECODE=1 build output from `uv sync`.
+RUN find /app/src /app/migrations /app/scripts /app/docker \
+        \( -name '__pycache__' -o -name '*.pyc' -o -name '*.pyo' \) \
+        -exec rm -rf {} + 2>/dev/null; true
+
 # Switch to non-root user
 USER app
 

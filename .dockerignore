@@ -6,7 +6,14 @@ docs/**
 .DS_Store
 supabase/**
 LICENSE
-__pycache__
+# F-1 (CWE-345/CWE-669, Viktor attestation t_49f3decf): bare `__pycache__`
+# only matches the context ROOT — nested dirs under src/, migrations/,
+# scripts/, tests/ etc. passed straight through COPY into the image.
+# Use double-star globs so every depth is excluded, and cover .pyc files
+# explicitly (bare `*.pyc` has the same root-only matching flaw).
+**/__pycache__
+**/*.pyc
+**/*.pyo
 docker-compose.yml.example
 .github/**
 .vscode/**
