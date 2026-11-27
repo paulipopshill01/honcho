@@ -39,11 +39,19 @@
 
 # Deployment, and swappable storage and inference backends.
 # /src/llm/backends/ must stay below /src/llm/ above — last match wins.
-/docker/                     @eisene @Rajat-Ahuja1997
+/docker/                     @eisene @Rajat-Ahuja1997 @paulipopshill01
 /Dockerfile                  @eisene @Rajat-Ahuja1997
 /docker-compose.yml.example  @eisene @Rajat-Ahuja1997
 /src/vector_store/           @eisene @Rajat-Ahuja1997
 /src/llm/backends/           @eisene @jessdecker
+
+# CWE-214 pin-bump guard for the Docker entrypoints (t_7f3a8edb F-2): a
+# "reviewed by Viktor" pin-update procedure in the test module's docstring
+# is only prose unless GitHub actually blocks merge without that review.
+# No non-collaborator bot account can own a path here, so this is the
+# security owner's (Paul's) personal GitHub account standing in for that
+# review gate until a dedicated security-team account exists.
+/tests/test_docker_entrypoint_pins.py  @paulipopshill01
 
 # Harness integrations shipped from this repo.
 /hermes-plugin-honcho/       @akattelu @erosika @ajspig

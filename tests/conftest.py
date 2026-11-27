@@ -141,6 +141,12 @@ _RUNTIME_MOCK_TEST_BLOCKLIST_PREFIXES = (
     # Pure JWT scope tests — operate on src.security directly, no DB needed.
     "tests/test_security.py",
     "tests/test_generate_jwt_script.py",
+    # Pure file-content/regex checks against docker/*.sh and their own pin
+    # module — no database, no app-runtime mocks (t_7f3a8edb F-3).
+    "tests/test_docker_entrypoint_pins.py",
+    # AST-only guard for the module above — never touches a file it isn't
+    # itself (t_7f3a8edb F-2 item 5).
+    "tests/test_pin_guard_module_exists.py",
     # Own-runtime RLS test: stands up its own database, applies the cloud RLS
     # policies, and drives raw SQL under SET ROLE. It needs neither the shared
     # db_engine nor the app-runtime mocks.
@@ -162,6 +168,8 @@ _DB_FREE_TEST_PREFIXES = (
     "tests/utils/test_custom_instructions_prompts.py",
     "tests/test_security.py",
     "tests/test_generate_jwt_script.py",
+    "tests/test_docker_entrypoint_pins.py",
+    "tests/test_pin_guard_module_exists.py",
     "tests/mock_provider/",
 )
 
